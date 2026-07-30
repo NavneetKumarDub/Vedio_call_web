@@ -22,13 +22,12 @@ export const usePeerConnection = (customIceServers = null) => {
     const [connectionState, setConnectionState] = useState('new');
     const [iceConnectionState, setIceConnectionState] = useState('new');
     const [iceGatheringState, setIceGatheringState] = useState('new');
-    const [remoteStream, setRemoteStream] = useState(null);
+    const [remoteStreams, setRemoteStreams] = useState([]);
 
     // Factory method to instantiate a fresh RTCPeerConnection instance
     const createPeerInstance = useCallback((iceServers) => {
         const peer = new RTCPeerConnection({
             iceServers,
-           // iceTransportPolicy: "relay", // Forces TURN relay testing!
             iceCandidatePoolSize: 10,
         });
 
@@ -47,7 +46,10 @@ export const usePeerConnection = (customIceServers = null) => {
         peer.ontrack = (event) => {
             const [stream] = event.streams;
             if (stream) {
-                setRemoteStream(stream);
+                setRemoteStreams((prev) => {
+                    if (prev.some((s) => s.id === stream.id)) return prev;
+                    return [...prev, stream];
+                });
             }
         };
 
@@ -64,6 +66,7 @@ export const usePeerConnection = (customIceServers = null) => {
             peer.close();
             peerRef.current = null;
             pendingCandidatesRef.current = [];
+            setRemoteStreams([]);
         };
     }, [customIceServers, createPeerInstance]);
 
@@ -73,7 +76,7 @@ export const usePeerConnection = (customIceServers = null) => {
             peerRef.current.close();
         }
         pendingCandidatesRef.current = [];
-        setRemoteStream(null);
+        setRemoteStreams([]);
         setConnectionState('new');
         setIceConnectionState('new');
         setIceGatheringState('new');
@@ -140,6 +143,12 @@ export const usePeerConnection = (customIceServers = null) => {
         const peer = peerRef.current;
         if (!peer || peer.signalingState === 'closed') return;
 
+        // Guard against receiving an answer in an invalid signaling state (e.g. already stable)
+        if (description.type === 'answer' && peer.signalingState !== 'have-local-offer') {
+            console.warn(`[WebRTC] Safely ignoring answer received in state: ${peer.signalingState}`);
+            return;
+        }
+
         await peer.setRemoteDescription(new RTCSessionDescription(description));
         await flushPendingCandidates();
     }, [flushPendingCandidates]);
@@ -196,7 +205,7 @@ export const usePeerConnection = (customIceServers = null) => {
         addTrack,
         removeTrack,
         resetPeerConnection,
-        remoteStream,
+        remoteStreams,
         connectionState,
         iceConnectionState,
         iceGatheringState,

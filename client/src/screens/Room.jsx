@@ -21,7 +21,7 @@ const RoomPage = () => {
         addIceCandidate,
         addTrack,
         resetPeerConnection,
-        remoteStream,
+        remoteStreams,
         connectionState,
         iceConnectionState,
         iceGatheringState,
@@ -63,17 +63,17 @@ const RoomPage = () => {
         }
     }, [mediaConnected]);
 
-    // Sync remoteStream from hook to video tile states
+    // Sync remoteStreams array to video tile states (Camera = Stream 0, Screen = Stream 1)
     useEffect(() => {
-        if (remoteStream) {
-            if (remoteStream.id === remoteScreenStreamIdRef.current) {
-                setRemoteScreenStream(remoteStream);
-            } else {
-                setRemoteCameraStream(remoteStream);
-            }
+        if (remoteStreams.length > 0) {
+            setRemoteCameraStream(remoteStreams[0] || null);
+            setRemoteScreenStream(remoteStreams[1] || null);
             setStatus('You are connected.');
+        } else {
+            setRemoteCameraStream(null);
+            setRemoteScreenStream(null);
         }
-    }, [remoteStream]);
+    }, [remoteStreams]);
 
     // Join room handler
     const joinRoom = useCallback(() => {
@@ -117,7 +117,7 @@ const RoomPage = () => {
         } finally {
             isMakingOfferRef.current = false;
         }
-  }, [localStream, localScreenStream, socket, addTrack, createOffer]);
+    }, [localStream, localScreenStream, socket, addTrack, createOffer]);
 
     // Socket Event: Room Joined
     const handleRoomJoined = useCallback(({ users = [] }) => {
@@ -156,10 +156,6 @@ const RoomPage = () => {
         if (localStream) {
             localStream.getTracks().forEach((track) => addTrack(track, localStream));
         }
-        if (localScreenStream) {
-            localScreenStream.getTracks().forEach((track) => addTrack(track, localScreenStream));
-            socket.emit(EVENTS.SCREEN_SHARE_STARTED, { to:from, streamId: localScreenStream.id });
-        }
 
         try {
             const answer = await createAnswer(offer);
@@ -169,7 +165,29 @@ const RoomPage = () => {
             console.error('Unable to answer call:', error);
             setStatus('Could not answer the video call.');
         }
-    }, [localStream, localScreenStream, socket, addTrack, createAnswer]);
+    }, [localStream, socket, addTrack, createAnswer]);
+
+    // Renegotiate screen share ONLY AFTER initial call is connected and signaling state is stable
+    useEffect(() => {
+        const to = remoteSocketId;
+        if (localScreenStream && peer && mediaConnected && peer.signalingState === 'stable' && to && !isMakingOfferRef.current) {
+            const renegotiate = async () => {
+                try {
+                    isMakingOfferRef.current = true;
+                    localScreenStream.getTracks().forEach((track) => addTrack(track, localScreenStream));
+                    socket.emit(EVENTS.SCREEN_SHARE_STARTED, { to, streamId: localScreenStream.id });
+
+                    const offer = await createOffer();
+                    socket.emit(EVENTS.USER_CALL, { to, offer });
+                } catch (err) {
+                    console.error('Renegotiation offer error:', err);
+                } finally {
+                    isMakingOfferRef.current = false;
+                }
+            };
+            renegotiate();
+        }
+    }, [localScreenStream, peer, mediaConnected, remoteSocketId, socket, addTrack, createOffer]);
 
     // Socket Event: Call Accepted (Receive Answer)
     const handleCallAccepted = useCallback(async ({ ans }) => {
