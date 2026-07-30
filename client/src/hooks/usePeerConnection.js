@@ -28,6 +28,7 @@ export const usePeerConnection = (customIceServers = null) => {
     const createPeerInstance = useCallback((iceServers) => {
         const peer = new RTCPeerConnection({
             iceServers,
+           // iceTransportPolicy: "relay", // Forces TURN relay testing!
             iceCandidatePoolSize: 10,
         });
 
