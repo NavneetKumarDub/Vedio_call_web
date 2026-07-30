@@ -71,6 +71,10 @@ export const useMediaStream = () => {
 
     // Start Screen Sharing
     const startScreenShare = useCallback(async (onEndedCallback) => {
+         if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) {
+            setMediaError('Screen sharing is only supported on Desktop browsers (Chrome, Edge, Firefox, Mac Safari).');
+            return null;
+        }
         try {
             const screenStream = await navigator.mediaDevices.getDisplayMedia({
                 video: true,

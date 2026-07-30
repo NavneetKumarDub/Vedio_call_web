@@ -158,7 +158,7 @@ const RoomPage = () => {
         }
         if (localScreenStream) {
             localScreenStream.getTracks().forEach((track) => addTrack(track, localScreenStream));
-            socket.emit(EVENTS.SCREEN_SHARE_STARTED, { to, streamId: localScreenStream.id });
+            socket.emit(EVENTS.SCREEN_SHARE_STARTED, { to:from, streamId: localScreenStream.id });
         }
 
         try {
