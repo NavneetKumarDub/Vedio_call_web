@@ -103,6 +103,11 @@ const RoomPage = () => {
         try {
             isMakingOfferRef.current = true;
             localStream.getTracks().forEach((track) => addTrack(track, localStream));
+
+            if (localScreenStream) {
+                localScreenStream.getTracks().forEach((track) => addTrack(track, localScreenStream));
+                socket.emit(EVENTS.SCREEN_SHARE_STARTED, { to, streamId: localScreenStream.id });
+            }
             const offer = await createOffer();
             socket.emit(EVENTS.USER_CALL, { to, offer });
             setStatus('Connecting the call...');
@@ -150,6 +155,10 @@ const RoomPage = () => {
 
         if (localStream) {
             localStream.getTracks().forEach((track) => addTrack(track, localStream));
+        }
+        if (localScreenStream) {
+            localScreenStream.getTracks().forEach((track) => addTrack(track, localScreenStream));
+            socket.emit(EVENTS.SCREEN_SHARE_STARTED, { to, streamId: localScreenStream.id });
         }
 
         try {

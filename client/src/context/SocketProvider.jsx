@@ -10,7 +10,7 @@ export const useSocket = () => {
 
 export const SocketProvider = (props) => {
     const socket = useMemo(() => {
-        const serverUrl = process.env.REACT_APP_SOCKET_URL || "http://localhost:8000";
+        const serverUrl = process.env.REACT_APP_SOCKET_URL || "https://vedio-call-web.onrender.com";
         return io(serverUrl, {
             transports: ["websocket", "polling"],
             reconnection: true,
