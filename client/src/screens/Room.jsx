@@ -48,13 +48,22 @@ const RoomPage = () => {
     const startCamera = useCallback(async () => {
         try {
             const stream = await navigator.mediaDevices.getUserMedia({
-                video: true,
-                audio: true
+                 video: {
+                    width: { ideal: 1280 },
+                    height: { ideal: 720 },
+                    frameRate: { ideal: 30 }
+                },
+                audio: {
+                    echoCancellation: true,
+                    noiseSuppression: true,
+                    autoGainControl: true
+                }
             });
             previewStreamRef.current = stream;
             setPreviewStream(stream);
             setMediaError('');
         } catch (error) {
+            console.error('Camera access error:', error);
             setMediaError('Camera or microphone permission is needed to join this room.');
         }
     }, []);
