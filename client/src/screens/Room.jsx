@@ -76,6 +76,15 @@ const RoomPage = () => {
         socket.emit(EVENTS.ROOM_JOIN, { name, room });
     }, [localStream, name, room, socket, addTrack]);
 
+    // Emit LEAVE_ROOM when leaving page or unmounting room component
+    useEffect(() => {
+        return () => {
+            if (joined && room) {
+                socket.emit(EVENTS.LEAVE_ROOM, { room });
+            }
+        };
+    }, [joined, room, socket]);
+
     // Initiate WebRTC Call
     const startCall = useCallback(async (to) => {
         if (!to || !localStream) return;
@@ -222,13 +231,18 @@ const RoomPage = () => {
     }, []);
 
     // Socket Event: User Left
-    const handleUserLeft = useCallback(() => {
-        setStatus('The other participant left. Waiting for someone else to join.');
+    const handleUserLeft = useCallback(({ name: leftUserName } = {}) => {
+        setStatus(`${leftUserName || 'The other participant'} left. Waiting for someone else to join.`);
         setRemoteSocketId(null);
         remoteSocketIdRef.current = null;
         setRemoteCameraStream(null);
         setRemoteScreenStream(null);
-    }, []);
+
+        // Close peer connection cleanly so it resets
+        if (peer) {
+            peer.close();
+        }
+    }, [peer]);
 
     const handleError = useCallback(({ message }) => {
         if (message) setStatus(`Error: ${message}`);

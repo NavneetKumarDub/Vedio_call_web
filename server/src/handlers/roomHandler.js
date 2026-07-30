@@ -47,6 +47,22 @@ const registerRoomHandlers = (io, socket) => {
         }
     });
 
+    // Explicit leave room event (e.g. user clicks "Leave" button without disconnecting socket)
+    socket.on(EVENTS.LEAVE_ROOM, ({ room } = {}) => {
+        const targetRoom = room || socket.data.room;
+        const name = socket.data.name;
+
+        if (targetRoom) {
+            socket.to(targetRoom).emit(EVENTS.USER_LEFT, {
+                id: socket.id,
+                name: name || 'Participant',
+            });
+            socket.leave(targetRoom);
+            socket.data.room = null;
+            console.log(`[Leave Room] Socket ${socket.id} (${name || 'Anonymous'}) explicitly left room ${targetRoom}`);
+        }
+    });
+
     socket.on(EVENTS.DISCONNECT, () => {
         const { room, name } = socket.data || {};
         if (room) {

@@ -1,6 +1,7 @@
 const EVENTS = {
     // Client to Server
     ROOM_JOIN: 'room-join',
+    LEAVE_ROOM: 'leave-room',
     USER_CALL: 'user-call',
     READY_TO_CALL: 'ready-to-call',
     CALL_ACCEPTED: 'call-accepted',
