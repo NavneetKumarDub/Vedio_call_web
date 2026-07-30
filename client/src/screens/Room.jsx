@@ -117,7 +117,7 @@ const RoomPage = () => {
         } finally {
             isMakingOfferRef.current = false;
         }
-    }, [localStream, socket, addTrack, createOffer]);
+  }, [localStream, localScreenStream, socket, addTrack, createOffer]);
 
     // Socket Event: Room Joined
     const handleRoomJoined = useCallback(({ users = [] }) => {
@@ -169,7 +169,7 @@ const RoomPage = () => {
             console.error('Unable to answer call:', error);
             setStatus('Could not answer the video call.');
         }
-    }, [localStream, socket, addTrack, createAnswer]);
+    }, [localStream, localScreenStream, socket, addTrack, createAnswer]);
 
     // Socket Event: Call Accepted (Receive Answer)
     const handleCallAccepted = useCallback(async ({ ans }) => {
