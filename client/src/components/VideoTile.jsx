@@ -4,10 +4,18 @@ const VideoTile = ({ stream, label, isMuted = false, className = '' }) => {
     const videoRef = useRef(null);
 
     useEffect(() => {
-        if (videoRef.current && stream && videoRef.current.srcObject !== stream) {
-            videoRef.current.srcObject = stream;
-            videoRef.current.play?.().catch(() => {});
+        const videoNode = videoRef.current;
+        if (videoNode && stream && videoNode.srcObject !== stream) {
+            videoNode.srcObject = stream;
+            videoNode.play?.().catch(() => {});
         }
+
+        // Cleanup: unbind stream from HTML video element on unmount/leave
+        return () => {
+            if (videoNode) {
+                videoNode.srcObject = null;
+            }
+        };
     }, [stream]);
 
     return (
