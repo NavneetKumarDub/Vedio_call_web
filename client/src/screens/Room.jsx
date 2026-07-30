@@ -1,140 +1,101 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useParams } from 'react-router-dom';
 import { useSocket } from '../context/SocketProvider';
-import peer from '../service/peer';
+import { usePeerConnection } from '../hooks/usePeerConnection';
+import { useMediaStream } from '../hooks/useMediaStream';
 import EVENTS from '../constants/events';
 import VideoTile from '../components/VideoTile';
 import MeetingHeader from '../components/MeetingHeader';
 import MeetingControls from '../components/MeetingControls';
-
-const attachStream = (videoRef, stream) => {
-    if (videoRef.current && stream && videoRef.current.srcObject !== stream) {
-        videoRef.current.srcObject = stream;
-        videoRef.current.play?.().catch(() => {});
-    }
-};
 
 const RoomPage = () => {
     const socket = useSocket();
     const location = useLocation();
     const { roomId } = useParams();
 
-    const previewVideoRef = useRef(null);
+    const {
+        peer,
+        createOffer,
+        createAnswer,
+        setRemoteDescription,
+        addIceCandidate,
+        addTrack,
+        remoteStream,
+        connectionState,
+        iceConnectionState,
+        iceGatheringState,
+    } = usePeerConnection();
+
+    const {
+        localStream,
+        localScreenStream,
+        isMicOn,
+        isCamOn,
+        isScreenSharing,
+        mediaError,
+        toggleMic,
+        toggleCam,
+        startScreenShare,
+        stopScreenShare,
+    } = useMediaStream();
+
     const remoteSocketIdRef = useRef(null);
-    const previewStreamRef = useRef(null);
-    const myStreamRef = useRef(null);
-    const remoteCameraStreamRef = useRef(null);
-    const remoteScreenStreamIdRef = useRef(null);
     const isMakingOfferRef = useRef(false);
+    const remoteScreenStreamIdRef = useRef(null);
 
     const name = location.state?.name || '';
     const room = location.state?.room || roomId;
 
     const [remoteSocketId, setRemoteSocketId] = useState(null);
-    const [myStream, setMyStream] = useState(null);
-    const [previewStream, setPreviewStream] = useState(null);
-    const [localScreenStream, setLocalScreenStream] = useState(null);
+    const [joined, setJoined] = useState(false);
+    const [status, setStatus] = useState('Check your camera and microphone before joining.');
+    const [candidateStatus, setCandidateStatus] = useState('local 0 / remote 0');
     const [remoteCameraStream, setRemoteCameraStream] = useState(null);
     const [remoteScreenStream, setRemoteScreenStream] = useState(null);
-    const [joined, setJoined] = useState(false);
-    const [isScreenSharing, setIsScreenSharing] = useState(false);
-    const [isMicOn, setIsMicOn] = useState(true);
-    const [isCamOn, setIsCamOn] = useState(true);
-    const [status, setStatus] = useState('Check your camera and microphone before joining.');
-    const [iceStatus, setIceStatus] = useState('new');
-    const [candidateStatus, setCandidateStatus] = useState('local 0 / remote 0');
-    const [mediaError, setMediaError] = useState('');
 
-    const startCamera = useCallback(async () => {
-        try {
-            const stream = await navigator.mediaDevices.getUserMedia({
-                 video: {
-                    width: { ideal: 1280 },
-                    height: { ideal: 720 },
-                    frameRate: { ideal: 30 }
-                },
-                audio: {
-                    echoCancellation: true,
-                    noiseSuppression: true,
-                    autoGainControl: true
-                }
-            });
-            previewStreamRef.current = stream;
-            setPreviewStream(stream);
-            setMediaError('');
-        } catch (error) {
-            console.error('Camera access error:', error);
-            setMediaError('Camera or microphone permission is needed to join this room.');
-        }
-    }, []);
-
+    // Sync remoteStream from hook to video tile states
     useEffect(() => {
-        startCamera();
-    }, [startCamera]);
-
-    useEffect(() => {
-        return () => {
-            previewStreamRef.current?.getTracks().forEach((track) => track.stop());
-        };
-    }, []);
-
-    useEffect(() => {
-        attachStream(previewVideoRef, previewStream);
-    }, [previewStream]);
-
-    const toggleMic = useCallback(() => {
-        const stream = joined ? myStream : previewStream;
-        if (!stream) return;
-
-        const track = stream.getAudioTracks()[0];
-        if (track) {
-            track.enabled = !track.enabled;
-            setIsMicOn(track.enabled);
+        if (remoteStream) {
+            if (remoteStream.id === remoteScreenStreamIdRef.current) {
+                setRemoteScreenStream(remoteStream);
+            } else {
+                setRemoteCameraStream(remoteStream);
+            }
+            setStatus('Connected to participant video stream.');
         }
-    }, [previewStream, myStream, joined]);
+    }, [remoteStream]);
 
-    const toggleCamera = useCallback(() => {
-        const stream = joined ? myStream : previewStream;
-        if (!stream) return;
-
-        const track = stream.getVideoTracks()[0];
-        if (track) {
-            track.enabled = !track.enabled;
-            setIsCamOn(track.enabled);
-        }
-    }, [previewStream, myStream, joined]);
-
+    // Join room handler
     const joinRoom = useCallback(() => {
-        if (!previewStream || !name || !room) return;
+        if (!localStream || !name || !room) return;
 
-        peer.addTrack(previewStream);
-        myStreamRef.current = previewStream;
-        setMyStream(previewStream);
+        localStream.getTracks().forEach((track) => addTrack(track, localStream));
         setJoined(true);
         setStatus('Waiting for someone else to join this room.');
 
         socket.emit(EVENTS.ROOM_JOIN, { name, room });
-    }, [previewStream, name, room, socket]);
+    }, [localStream, name, room, socket, addTrack]);
 
+    // Initiate WebRTC Call
     const startCall = useCallback(async (to) => {
-        if (!to || !myStreamRef.current) return;
+        if (!to || !localStream) return;
         if (isMakingOfferRef.current) return;
-        if (peer.peer.signalingState !== 'stable') return;
 
         try {
             isMakingOfferRef.current = true;
-            peer.addTrack(myStreamRef.current);
-            const offer = await peer.getOffer();
+            localStream.getTracks().forEach((track) => addTrack(track, localStream));
+            const offer = await createOffer();
             socket.emit(EVENTS.USER_CALL, { to, offer });
             setStatus('Connecting the call...');
         } catch (error) {
-            console.error('Unable to start call', error);
+            console.error('Unable to start call:', error);
             setStatus('Could not start the video call.');
         } finally {
             isMakingOfferRef.current = false;
         }
-    }, [socket]);
+    }, [localStream, socket, addTrack, createOffer]);
 
+    // Socket Event: Room Joined
     const handleRoomJoined = useCallback(({ users = [] }) => {
         const firstUser = users[0];
 
@@ -149,90 +110,74 @@ const RoomPage = () => {
         startCall(firstUser.id);
     }, [startCall]);
 
-    const handleUserJoined = useCallback(async ({ id, userName }) => {
+    // Socket Event: User Joined
+    const handleUserJoined = useCallback(({ id, userName }) => {
         remoteSocketIdRef.current = id;
         setRemoteSocketId(id);
         setStatus(`${userName || 'Someone'} joined. Waiting for their camera...`);
     }, []);
 
-    const handleUserReady = useCallback(async ({ from, name: userName }) => {
+    // Socket Event: User Ready
+    const handleUserReady = useCallback(({ from, name: userName }) => {
         remoteSocketIdRef.current = from;
         setRemoteSocketId(from);
         setStatus(`${userName || 'Someone'} is ready. Waiting for their offer...`);
     }, []);
 
+    // Socket Event: Incoming Call (Receive Offer)
     const handleIncomingCall = useCallback(async ({ from, offer, name: callerName }) => {
         remoteSocketIdRef.current = from;
         setRemoteSocketId(from);
 
-        if (myStreamRef.current) {
-            peer.addTrack(myStreamRef.current);
+        if (localStream) {
+            localStream.getTracks().forEach((track) => addTrack(track, localStream));
         }
 
         try {
-            const answer = await peer.getAnswer(offer);
+            const answer = await createAnswer(offer);
             socket.emit(EVENTS.CALL_ACCEPTED, { to: from, ans: answer });
-            setStatus(`Answered ${callerName || 'participant'}. Waiting for video path...`);
+            setStatus(`Answered ${callerName || 'participant'}. Connecting video...`);
         } catch (error) {
-            console.error('Unable to answer call', error);
+            console.error('Unable to answer call:', error);
             setStatus('Could not answer the video call.');
         }
-    }, [socket]);
+    }, [localStream, socket, addTrack, createAnswer]);
 
+    // Socket Event: Call Accepted (Receive Answer)
     const handleCallAccepted = useCallback(async ({ ans }) => {
         try {
-            await peer.setLocalDescription(ans);
+            await setRemoteDescription(ans);
             setStatus('Answer received. Waiting for video path...');
         } catch (error) {
-            console.error('Unable to accept call answer', error);
+            console.error('Unable to accept call answer:', error);
             setStatus('Could not complete the video connection.');
         }
-    }, []);
+    }, [setRemoteDescription]);
 
+    // Socket Event: ICE Candidate
     const handleIceCandidate = useCallback(async ({ candidate }) => {
         if (candidate) {
             try {
-                setCandidateStatus((currentStatus) => {
-                    const local = Number(currentStatus.match(/local (\d+)/)?.[1] || 0);
-                    const remote = Number(currentStatus.match(/remote (\d+)/)?.[1] || 0) + 1;
+                setCandidateStatus((prev) => {
+                    const local = Number(prev.match(/local (\d+)/)?.[1] || 0);
+                    const remote = Number(prev.match(/remote (\d+)/)?.[1] || 0) + 1;
                     return `local ${local} / remote ${remote}`;
                 });
-                await peer.addIceCandidate(candidate);
+                await addIceCandidate(candidate);
             } catch (error) {
-                console.error('Unable to add ICE candidate', error);
+                console.error('Unable to add ICE candidate:', error);
             }
         }
-    }, []);
+    }, [addIceCandidate]);
 
-    const stopScreenShare = useCallback(async (screenStream = localScreenStream) => {
-        if (!screenStream) return;
-
-        const screenTrack = screenStream.getVideoTracks()[0];
-        peer.removeTrack(screenTrack);
-        screenStream.getTracks().forEach((track) => track.stop());
-        setLocalScreenStream(null);
-        setIsScreenSharing(false);
-
-        const to = remoteSocketIdRef.current;
-        if (to) {
-            socket.emit(EVENTS.SCREEN_SHARE_STOPPED, { to });
-
-            if (isMakingOfferRef.current || peer.peer.signalingState !== 'stable') return;
-            try {
-                isMakingOfferRef.current = true;
-                const offer = await peer.getOffer();
-                socket.emit(EVENTS.USER_CALL, { to, offer });
-            } catch (error) {
-                console.error('Unable to renegotiate after stopping screen share', error);
-            } finally {
-                isMakingOfferRef.current = false;
-            }
-        }
-    }, [localScreenStream, socket]);
-
-    const handleScreenShare = useCallback(async () => {
+    // Screen Sharing Handler
+    const handleScreenShareToggle = useCallback(async () => {
         if (isScreenSharing) {
-            await stopScreenShare();
+            stopScreenShare();
+            const to = remoteSocketIdRef.current;
+            if (to) {
+                socket.emit(EVENTS.SCREEN_SHARE_STOPPED, { to });
+            }
             return;
         }
 
@@ -241,50 +186,34 @@ const RoomPage = () => {
             return;
         }
 
-        try {
-            const screenStream = await navigator.mediaDevices.getDisplayMedia({
-                video: true,
-                audio: false
-            });
+        const screenStream = await startScreenShare(() => {
+            const to = remoteSocketIdRef.current;
+            if (to) {
+                socket.emit(EVENTS.SCREEN_SHARE_STOPPED, { to });
+            }
+        });
+
+        if (screenStream) {
             const screenTrack = screenStream.getVideoTracks()[0];
+            addTrack(screenTrack, screenStream);
 
-            peer.addTrack(screenStream);
-            setLocalScreenStream(screenStream);
-            setIsScreenSharing(true);
-            socket.emit(EVENTS.SCREEN_SHARE_STARTED, {
-                to: remoteSocketIdRef.current,
-                streamId: screenStream.id
-            });
+            const to = remoteSocketIdRef.current;
+            socket.emit(EVENTS.SCREEN_SHARE_STARTED, { to, streamId: screenStream.id });
 
-            if (!isMakingOfferRef.current && peer.peer.signalingState === 'stable') {
+            if (peer && peer.signalingState === 'stable') {
                 try {
-                    isMakingOfferRef.current = true;
-                    const offer = await peer.getOffer();
-                    socket.emit(EVENTS.USER_CALL, {
-                        to: remoteSocketIdRef.current,
-                        offer
-                    });
-                } finally {
-                    isMakingOfferRef.current = false;
+                    const offer = await createOffer();
+                    socket.emit(EVENTS.USER_CALL, { to, offer });
+                } catch (err) {
+                    console.error('Error renegotiating screen share offer:', err);
                 }
             }
-
-            screenTrack.onended = () => {
-                stopScreenShare(screenStream);
-            };
-        } catch (error) {
-            setStatus('Screen sharing was cancelled.');
         }
-    }, [isScreenSharing, stopScreenShare, socket]);
+    }, [isScreenSharing, stopScreenShare, startScreenShare, addTrack, peer, createOffer, socket]);
 
+    // Socket Events: Screen Share Remote State
     const handleRemoteScreenStarted = useCallback(({ streamId }) => {
         remoteScreenStreamIdRef.current = streamId;
-
-        if (remoteCameraStreamRef.current?.id === streamId) {
-            setRemoteScreenStream(remoteCameraStreamRef.current);
-            remoteCameraStreamRef.current = null;
-            setRemoteCameraStream(null);
-        }
     }, []);
 
     const handleRemoteScreenStopped = useCallback(() => {
@@ -292,120 +221,41 @@ const RoomPage = () => {
         setRemoteScreenStream(null);
     }, []);
 
+    // Socket Event: User Left
     const handleUserLeft = useCallback(() => {
         setStatus('The other participant left. Waiting for someone else to join.');
         setRemoteSocketId(null);
         remoteSocketIdRef.current = null;
-        remoteCameraStreamRef.current = null;
-        remoteScreenStreamIdRef.current = null;
         setRemoteCameraStream(null);
         setRemoteScreenStream(null);
     }, []);
 
     const handleError = useCallback(({ message }) => {
-        if (message) {
-            setStatus(`Error: ${message}`);
-        }
+        if (message) setStatus(`Error: ${message}`);
     }, []);
 
+    // Setup ICE candidate listener for local connection
     useEffect(() => {
-        peer.resetPeer();
+        if (!peer) return;
 
-        const updateIceStatus = () => {
-            setIceStatus(`${peer.peer.iceConnectionState} / ${peer.peer.connectionState} / gather ${peer.peer.iceGatheringState}`);
-        };
-        peer.peer.ontrack = (event) => {
-            const [stream] = event.streams;
-            if (!stream || event.track.kind !== 'video') return;
-
-            const isScreenStream = stream.id === remoteScreenStreamIdRef.current ||
-                (remoteCameraStreamRef.current &&
-                    remoteCameraStreamRef.current.id !== stream.id &&
-                    stream.getAudioTracks().length === 0);
-
-            if (isScreenStream) {
-                setRemoteScreenStream(stream);
-                event.track.onended = () => setRemoteScreenStream(null);
-                event.track.onmute = () => setRemoteScreenStream(null);
-            } else {
-                remoteCameraStreamRef.current = stream;
-                setRemoteCameraStream(stream);
-            }
-
-            setStatus('Remote media found. Connecting video path...');
-        };
-
-        peer.peer.onconnectionstatechange = () => {
-            updateIceStatus();
-
-            if (peer.peer.connectionState === 'connected') {
-                setStatus('You are connected.');
-            }
-            if (['disconnected', 'failed', 'closed'].includes(peer.peer.connectionState)) {
-                setStatus('The other participant left or the connection ended.');
-                setRemoteSocketId(null);
-                remoteSocketIdRef.current = null;
-                remoteCameraStreamRef.current = null;
-                remoteScreenStreamIdRef.current = null;
-                setRemoteCameraStream(null);
-                setRemoteScreenStream(null);
-            }
-        };
-
-        peer.peer.oniceconnectionstatechange = () => {
-            updateIceStatus();
-
-            if (peer.peer.iceConnectionState === 'checking') {
-                setStatus('Finding the best video path...');
-            }
-
-            if (peer.peer.iceConnectionState === 'connected' || peer.peer.iceConnectionState === 'completed') {
-                setStatus('You are connected.');
-            }
-
-            if (peer.peer.iceConnectionState === 'failed') {
-                setStatus('Video connection failed. A TURN server may be required for these networks.');
-            }
-        };
-
-        peer.peer.onicegatheringstatechange = updateIceStatus;
-    }, []);
-
-    useEffect(() => {
-        peer.peer.onicecandidate = (event) => {
+        peer.onicecandidate = (event) => {
             const to = remoteSocketIdRef.current;
             if (event.candidate && to) {
-                setCandidateStatus((currentStatus) => {
-                    const local = Number(currentStatus.match(/local (\d+)/)?.[1] || 0) + 1;
-                    const remote = Number(currentStatus.match(/remote (\d+)/)?.[1] || 0);
+                setCandidateStatus((prev) => {
+                    const local = Number(prev.match(/local (\d+)/)?.[1] || 0) + 1;
+                    const remote = Number(prev.match(/remote (\d+)/)?.[1] || 0);
                     return `local ${local} / remote ${remote}`;
                 });
                 socket.emit(EVENTS.ICE_CANDIDATE, {
                     to,
-                    candidate: event.candidate.toJSON()
+                    candidate: event.candidate.toJSON(),
                 });
             }
         };
-    }, [socket]);
+    }, [peer, socket]);
 
+    // Bind Socket Listeners
     useEffect(() => {
-        const handleConnect = () => {
-            if (joined && !remoteSocketIdRef.current) {
-                setStatus('Waiting for someone else to join this room.');
-            }
-        };
-
-        const handleConnectError = () => {
-            setStatus('Unable to reach the signaling server. Check the backend server URL.');
-        };
-
-        const handleDisconnect = () => {
-            setStatus('Signaling disconnected. Trying to reconnect...');
-        };
-
-        socket.on('connect', handleConnect);
-        socket.on('connect_error', handleConnectError);
-        socket.on('disconnect', handleDisconnect);
         socket.on(EVENTS.ROOM_JOINED, handleRoomJoined);
         socket.on(EVENTS.USER_JOINED, handleUserJoined);
         socket.on(EVENTS.USER_READY, handleUserReady);
@@ -418,9 +268,6 @@ const RoomPage = () => {
         socket.on(EVENTS.ERROR, handleError);
 
         return () => {
-            socket.off('connect', handleConnect);
-            socket.off('connect_error', handleConnectError);
-            socket.off('disconnect', handleDisconnect);
             socket.off(EVENTS.ROOM_JOINED, handleRoomJoined);
             socket.off(EVENTS.USER_JOINED, handleUserJoined);
             socket.off(EVENTS.USER_READY, handleUserReady);
@@ -432,7 +279,7 @@ const RoomPage = () => {
             socket.off(EVENTS.USER_LEFT, handleUserLeft);
             socket.off(EVENTS.ERROR, handleError);
         };
-    }, [socket, joined, handleIceCandidate, handleRoomJoined, handleUserJoined, handleUserReady, handleIncomingCall, handleCallAccepted, handleRemoteScreenStarted, handleRemoteScreenStopped, handleUserLeft, handleError]);
+    }, [socket, handleRoomJoined, handleUserJoined, handleUserReady, handleIncomingCall, handleCallAccepted, handleIceCandidate, handleRemoteScreenStarted, handleRemoteScreenStopped, handleUserLeft, handleError]);
 
     if (!name) {
         return (
@@ -450,8 +297,8 @@ const RoomPage = () => {
         return (
             <main className="preview-page">
                 <section className="preview-stage">
-                    <video className="preview-video" ref={previewVideoRef} autoPlay playsInline muted />
-                    {!previewStream && <div className="video-placeholder">Camera preview</div>}
+                    <VideoTile stream={localStream} label={name} isMuted={true} className="preview-video" />
+                    {!localStream && <div className="video-placeholder">Camera preview</div>}
                     <div className="preview-name">{name}</div>
                 </section>
 
@@ -461,15 +308,15 @@ const RoomPage = () => {
                     <p>{mediaError || status}</p>
 
                     <div className="control-row">
-                        <button className={`round-button ${!isMicOn ? 'off' : ''}`} onClick={toggleMic} type="button" aria-label="Toggle microphone">
+                        <button className={`round-button ${!isMicOn ? 'off' : ''}`} onClick={toggleMic} type="button">
                             {isMicOn ? 'Mic' : 'Mute'}
                         </button>
-                        <button className={`round-button ${!isCamOn ? 'off' : ''}`} onClick={toggleCamera} type="button" aria-label="Toggle camera">
+                        <button className={`round-button ${!isCamOn ? 'off' : ''}`} onClick={toggleCam} type="button">
                             {isCamOn ? 'Cam' : 'Off'}
                         </button>
                     </div>
 
-                    <button className="primary-button" onClick={joinRoom} disabled={!previewStream || !!mediaError} type="button">
+                    <button className="primary-button" onClick={joinRoom} disabled={!localStream || !!mediaError} type="button">
                         Join now
                     </button>
                 </aside>
@@ -477,21 +324,22 @@ const RoomPage = () => {
         );
     }
 
-    const mediaConnected = iceStatus.includes('connected') || iceStatus.includes('completed');
+    const mediaConnected = connectionState === 'connected' || iceConnectionState === 'connected' || iceConnectionState === 'completed';
+    const iceStatusString = `${iceConnectionState} / ${connectionState} / gather ${iceGatheringState}`;
 
     return (
         <main className="meeting-page">
             <MeetingHeader
                 room={room}
                 status={status}
-                iceStatus={iceStatus}
+                iceStatus={iceStatusString}
                 candidateStatus={candidateStatus}
                 mediaConnected={mediaConnected}
                 remoteSocketId={remoteSocketId}
             />
 
             <section className="meeting-grid">
-                <VideoTile stream={myStream} label={name} isMuted={true} />
+                <VideoTile stream={localStream} label={name} isMuted={true} />
 
                 {localScreenStream && (
                     <VideoTile stream={localScreenStream} label="Your screen" isMuted={true} className="screen-tile" />
@@ -518,8 +366,8 @@ const RoomPage = () => {
                 isCamOn={isCamOn}
                 isScreenSharing={isScreenSharing}
                 onToggleMic={toggleMic}
-                onToggleCamera={toggleCamera}
-                onScreenShare={handleScreenShare}
+                onToggleCamera={toggleCam}
+                onScreenShare={handleScreenShareToggle}
             />
         </main>
     );
