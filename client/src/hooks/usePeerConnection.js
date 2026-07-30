@@ -24,18 +24,13 @@ export const usePeerConnection = (customIceServers = null) => {
     const [iceGatheringState, setIceGatheringState] = useState('new');
     const [remoteStream, setRemoteStream] = useState(null);
 
-    // Initialize RTCPeerConnection instance tied to component lifecycle
-    useEffect(() => {
-        const iceServers = customIceServers || DEFAULT_ICE_SERVERS;
-
+    // Factory method to instantiate a fresh RTCPeerConnection instance
+    const createPeerInstance = useCallback((iceServers) => {
         const peer = new RTCPeerConnection({
             iceServers,
             iceCandidatePoolSize: 10,
         });
 
-        peerRef.current = peer;
-
-        // Monitor connection state changes
         peer.onconnectionstatechange = () => {
             setConnectionState(peer.connectionState);
         };
@@ -48,7 +43,6 @@ export const usePeerConnection = (customIceServers = null) => {
             setIceGatheringState(peer.iceGatheringState);
         };
 
-        // Listen for incoming remote tracks
         peer.ontrack = (event) => {
             const [stream] = event.streams;
             if (stream) {
@@ -56,13 +50,38 @@ export const usePeerConnection = (customIceServers = null) => {
             }
         };
 
-        // Automatic cleanup on unmount or session leave
+        return peer;
+    }, []);
+
+    // Initialize RTCPeerConnection instance tied to component lifecycle
+    useEffect(() => {
+        const iceServers = customIceServers || DEFAULT_ICE_SERVERS;
+        const peer = createPeerInstance(iceServers);
+        peerRef.current = peer;
+
         return () => {
             peer.close();
             peerRef.current = null;
             pendingCandidatesRef.current = [];
         };
-    }, [customIceServers]);
+    }, [customIceServers, createPeerInstance]);
+
+    // Reset peer connection for clean re-joining after participant leaves
+    const resetPeerConnection = useCallback(() => {
+        if (peerRef.current) {
+            peerRef.current.close();
+        }
+        pendingCandidatesRef.current = [];
+        setRemoteStream(null);
+        setConnectionState('new');
+        setIceConnectionState('new');
+        setIceGatheringState('new');
+
+        const iceServers = customIceServers || DEFAULT_ICE_SERVERS;
+        const newPeer = createPeerInstance(iceServers);
+        peerRef.current = newPeer;
+        return newPeer;
+    }, [customIceServers, createPeerInstance]);
 
     // Flush buffered ICE candidates after remote SDP description is set
     const flushPendingCandidates = useCallback(async () => {
@@ -84,17 +103,28 @@ export const usePeerConnection = (customIceServers = null) => {
     // Generate Local SDP Offer
     const createOffer = useCallback(async (options) => {
         const peer = peerRef.current;
-        if (!peer) return null;
+        if (!peer || peer.signalingState === 'closed') return null;
 
         const offer = await peer.createOffer(options);
         await peer.setLocalDescription(offer);
         return peer.localDescription;
     }, []);
 
-    // Accept Remote Offer & Generate Local SDP Answer
+    // Accept Remote Offer & Generate Local SDP Answer (with SDP Rollback for Offer Glare)
     const createAnswer = useCallback(async (offer) => {
-        const peer = peerRef.current;
-        if (!peer) return null;
+        let peer = peerRef.current;
+        if (!peer || peer.signalingState === 'closed') {
+            peer = resetPeerConnection();
+        }
+
+        // Handle Glare collision (both peers sent offer simultaneously)
+        if (peer.signalingState === 'have-local-offer') {
+            try {
+                await peer.setLocalDescription({ type: 'rollback' });
+            } catch (e) {
+                peer = resetPeerConnection();
+            }
+        }
 
         await peer.setRemoteDescription(new RTCSessionDescription(offer));
         await flushPendingCandidates();
@@ -102,12 +132,12 @@ export const usePeerConnection = (customIceServers = null) => {
         const answer = await peer.createAnswer();
         await peer.setLocalDescription(answer);
         return peer.localDescription;
-    }, [flushPendingCandidates]);
+    }, [flushPendingCandidates, resetPeerConnection]);
 
     // Set Remote SDP Description (Answer)
     const setRemoteDescription = useCallback(async (description) => {
         const peer = peerRef.current;
-        if (!peer) return;
+        if (!peer || peer.signalingState === 'closed') return;
 
         await peer.setRemoteDescription(new RTCSessionDescription(description));
         await flushPendingCandidates();
@@ -116,11 +146,10 @@ export const usePeerConnection = (customIceServers = null) => {
     // Safely Add or Buffer Incoming ICE Candidate
     const addIceCandidate = useCallback(async (candidateData) => {
         const peer = peerRef.current;
-        if (!peer || !candidateData) return;
+        if (!peer || !candidateData || peer.signalingState === 'closed') return;
 
         const candidate = new RTCIceCandidate(candidateData);
 
-        // Buffer candidate if remote SDP description is not ready yet
         if (!peer.remoteDescription) {
             pendingCandidatesRef.current.push(candidate);
             return;
@@ -133,10 +162,10 @@ export const usePeerConnection = (customIceServers = null) => {
         }
     }, []);
 
-    // Add Local Track (Audio / Video / Screen)
+    // Add Local Track
     const addTrack = useCallback((track, stream) => {
         const peer = peerRef.current;
-        if (!peer || !track || !stream) return;
+        if (!peer || !track || !stream || peer.signalingState === 'closed') return;
 
         const senders = peer.getSenders();
         const existingSender = senders.find((s) => s.track && s.track.id === track.id);
@@ -149,22 +178,12 @@ export const usePeerConnection = (customIceServers = null) => {
     // Remove Local Track
     const removeTrack = useCallback((track) => {
         const peer = peerRef.current;
-        if (!peer || !track) return;
+        if (!peer || !track || peer.signalingState === 'closed') return;
 
         const sender = peer.getSenders().find((s) => s.track === track);
         if (sender) {
             peer.removeTrack(sender);
         }
-    }, []);
-
-    // Trigger ICE Restart for network reconnection
-    const restartIce = useCallback(async () => {
-        const peer = peerRef.current;
-        if (!peer) return null;
-
-        const offer = await peer.createOffer({ iceRestart: true });
-        await peer.setLocalDescription(offer);
-        return peer.localDescription;
     }, []);
 
     return {
@@ -175,7 +194,7 @@ export const usePeerConnection = (customIceServers = null) => {
         addIceCandidate,
         addTrack,
         removeTrack,
-        restartIce,
+        resetPeerConnection,
         remoteStream,
         connectionState,
         iceConnectionState,

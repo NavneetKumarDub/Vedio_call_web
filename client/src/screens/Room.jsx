@@ -20,6 +20,7 @@ const RoomPage = () => {
         setRemoteDescription,
         addIceCandidate,
         addTrack,
+        resetPeerConnection,
         remoteStream,
         connectionState,
         iceConnectionState,
@@ -53,6 +54,15 @@ const RoomPage = () => {
     const [remoteCameraStream, setRemoteCameraStream] = useState(null);
     const [remoteScreenStream, setRemoteScreenStream] = useState(null);
 
+    const mediaConnected = connectionState === 'connected' || iceConnectionState === 'connected' || iceConnectionState === 'completed';
+
+    // Auto update status text when media is connected
+    useEffect(() => {
+        if (mediaConnected) {
+            setStatus('You are connected.');
+        }
+    }, [mediaConnected]);
+
     // Sync remoteStream from hook to video tile states
     useEffect(() => {
         if (remoteStream) {
@@ -61,7 +71,7 @@ const RoomPage = () => {
             } else {
                 setRemoteCameraStream(remoteStream);
             }
-            setStatus('Connected to participant video stream.');
+            setStatus('You are connected.');
         }
     }, [remoteStream]);
 
@@ -238,11 +248,9 @@ const RoomPage = () => {
         setRemoteCameraStream(null);
         setRemoteScreenStream(null);
 
-        // Close peer connection cleanly so it resets
-        if (peer) {
-            peer.close();
-        }
-    }, [peer]);
+        // Reset and instantiate a fresh RTCPeerConnection instance ready for the next call!
+        resetPeerConnection();
+    }, [resetPeerConnection]);
 
     const handleError = useCallback(({ message }) => {
         if (message) setStatus(`Error: ${message}`);
@@ -338,7 +346,6 @@ const RoomPage = () => {
         );
     }
 
-    const mediaConnected = connectionState === 'connected' || iceConnectionState === 'connected' || iceConnectionState === 'completed';
     const iceStatusString = `${iceConnectionState} / ${connectionState} / gather ${iceGatheringState}`;
 
     return (
